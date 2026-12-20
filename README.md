@@ -4,6 +4,10 @@ A WhatsApp agent for accounting firms in the UAE. Their clients send a photo or 
 
 It does not send e-invoices. Only an accredited service provider can do that. This gets the data ready for them.
 
+
+https://github.com/user-attachments/assets/6d9b0365-d47f-4380-b17a-11e04851fb57
+
+
 ## Why now
 
 | Business | Pick a provider by | Go live by |
