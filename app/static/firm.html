@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>E-invoice desk</title>
+<style>
+:root{--ink:#14232e;--soft:#5d6c76;--line:#dbe1e4;--paper:#f5f7f7;--card:#fff;--sea:#0d5c63;--red:#b3372b;--amber:#8a5a00;--green:#1f6b3a}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif}
+header{background:var(--ink);color:#fff;padding:16px 24px;display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}
+header h1{font-size:18px;margin:0;font-weight:600;flex:1 1 180px}
+button,.btn{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:7px 14px;cursor:pointer;text-decoration:none;display:inline-block}
+button:hover,.btn:hover{border-color:var(--soft)}.main{background:var(--sea);border-color:var(--sea);color:#fff}.main:hover{border-color:#fff}
+:focus-visible{outline:3px solid #5bb3ba;outline-offset:2px}
+main{max-width:1080px;margin:0 auto;padding:20px 24px 60px}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}nav button[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+nav b{font-variant-numeric:tabular-nums;margin-left:5px}
+.notice{border-left:4px solid var(--amber);background:#fff8e8;padding:10px 14px;margin-bottom:12px}
+details.inv{background:var(--card);border:1px solid var(--line);border-radius:8px;margin-bottom:8px}
+details.inv>summary{list-style:none;cursor:pointer;padding:12px 16px;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.5fr) 130px 74px 136px;gap:12px;align-items:center}
+summary::-webkit-details-marker{display:none}.inv small{color:var(--soft);display:block}.num{text-align:right;font-variant-numeric:tabular-nums}
+.st{font-weight:600;font-size:13px;text-align:right}.needs_firm{color:var(--red)}.waiting{color:var(--amber)}.complete,.not_needed{color:var(--green)}
+.body{border-top:1px solid var(--line);padding:14px 16px}.body ul{margin:0 0 12px;padding-left:20px}
+.fix{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:0 0 14px}label{display:block;font-size:13px;color:var(--soft)}
+input,select{font:inherit;padding:7px 9px;border:1px solid #b9c3c8;border-radius:6px;background:#fff;color:var(--ink);display:block;min-width:200px;max-width:100%}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px;min-width:640px}td,th{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+td:nth-child(4){min-width:150px}tr.missing td{background:#fdecea}tr.check td{background:#fff6dd}tr.not_needed td{color:var(--soft)}
+.err{color:var(--red);font-weight:600}.empty{color:var(--soft);padding:40px 0;text-align:center}
+dialog{border:0;border-radius:10px;padding:22px;width:min(440px,92vw)}dialog label{margin-bottom:10px}dialog input,dialog select{width:100%}
+@media(max-width:760px){main{padding:14px}details.inv>summary{grid-template-columns:1fr auto;gap:4px 12px}.num,.st{text-align:left}.prog{display:none}}
+</style>
+<header><h1 id="title">E-invoice desk</h1><button id="add">Add client</button><a class="btn main" href="/export.xlsx">Download Excel</a></header>
+<main><div id="notices"></div><nav id="tabs" aria-label="Filter"></nav><div id="list"></div></main>
+<dialog id="dlg"><form id="form"><h2 style="margin:0 0 14px;font-size:18px">Add client</h2>
+<label>Company name, as on the trade licence<input name="name" required></label>
+<label>WhatsApp number with country code<input name="phone" required inputmode="tel" placeholder="971501234567"></label>
+<label>TRN<input name="trn" inputmode="numeric"></label>
+<label>Trade licence number<input name="licence_no"></label>
+<label>Licence issued by<input name="licence_authority" placeholder="Dubai DET"></label>
+<label>Address with emirate<input name="address"></label>
+<label>Language<select name="lang"><option value="en">English</option><option value="ar">Arabic</option></select></label>
+<p class="err" id="formerr" role="alert"></p><button class="main">Save client</button> <button type="button" id="cancel">Cancel</button></form></dialog>
+<script>
+const $=id=>document.getElementById(id);
+// Everything from an invoice is put in as text, never as HTML.
+const h=(tag,props={},...kids)=>{const e=document.createElement(tag);for(const[k,v]of Object.entries(props)){if(k.startsWith('on'))e.addEventListener(k.slice(2),v);else if(v!==false&&v!=null)e.setAttribute(k,v===true?'':v)}e.append(...kids.flat().filter(x=>x!=null&&x!==false));return e};
+const words={seller_trn:"client's own TRN",seller_address:"client's own address",seller_licence:"client's own licence number",seller_authority:"who issued the client's licence",seller_emirate:"client's emirate",buyer_trn:'customer TRN',buyer_address:'customer address with emirate',buyer_licence:'customer trade licence, and who issued it',buyer_emirate:'customer emirate',buyer_name:'customer name',due_date:'due date',issue_date:'invoice date',number:'invoice number',original_invoice:'original invoice number'};
+const tabs=[['needs_firm','Needs you',i=>i.status=='needs_firm'],['waiting','Waiting for client',i=>i.status=='waiting'],['ready','Ready',i=>i.direction=='sale'&&['complete','not_needed'].includes(i.status)],['bills','Supplier bills',i=>i.direction=='purchase'],['all','All',()=>true]];
+let data,tab='all',open=new Set(),last='';
+const post=async(url,body)=>{const r=await fetch(url,body instanceof FormData?{method:'POST',body}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok){const e=await r.json().catch(()=>({}));throw Error(typeof e.detail=='string'?e.detail:'That did not work, please try again')}return r.json()};
+const pick=(name,label,options)=>h('label',{},label,h('select',{name},h('option',{value:''},'Choose'),Object.entries(options).map(([k,v])=>h('option',{value:k},v))));
+const field=(name,label,ph)=>h('label',{},label,h('input',{name,placeholder:ph}));
+function fix(i){
+  const parts=[i.needs_category&&pick('tax_category','Why is VAT 0%?',Object.fromEntries(Object.entries(data.categories).filter(([k])=>k!='S'))),i.needs_rate&&field('exchange_rate','1 '+i.currency+' in AED','3.6725'),i.needs_region&&field('buyer_region','Customer state or region','Muscat'),i.needs_reason&&pick('credit_reason','Reason for the credit note',data.credit_reasons),...i.ask.map(q=>field('ask:'+q,words[q]?words[q][0].toUpperCase()+words[q].slice(1):q))].filter(Boolean);
+  const err=h('span',{class:'err',role:'alert'});
+  const send=async extra=>{err.textContent='';const body={answers:{},...extra};for(const el of form.elements){if(!el.name||!el.value)continue;el.name.startsWith('ask:')?body.answers[el.name.slice(4)]=el.value:body[el.name]=el.value}try{await post('/api/invoices/'+i.id,body);last='';await load()}catch(e){err.textContent=e.message}};
+  const form=h('form',{class:'fix',onsubmit:e=>{e.preventDefault();send({})}},parts,parts.length?h('button',{class:'main'},'Save'):null,i.could_be_theirs?h('button',{type:'button',onclick:()=>send({is_theirs:true})},"It is this client's invoice"):null,i.todo.length&&!i.accepted?h('button',{type:'button',onclick:()=>send({accept:true})},'I checked it, numbers are right'):null,err);
+  return form}
+function row(i){
+  const d=h('details',{class:'inv',open:open.has(i.id),ontoggle:e=>e.target.open?open.add(i.id):open.delete(i.id)},
+    h('summary',{},h('div',{},h('strong',{},(i.kind=='credit_note'?'Credit note ':'')+(i.number||'No number')),h('small',{},i.client)),h('div',{},i.party||'Name missing',h('small',{},{sale:'Customer',purchase:'Supplier',other:'On the file'}[i.direction])),h('div',{class:'num'},i.total?(i.currency||'')+' '+i.total:''),h('div',{class:'num prog'},i.fields.length?i.filled+' / 51':''),h('div',{class:'st '+i.status},i.status_text)),
+    h('div',{class:'body'},i.todo.length?h('ul',{},i.todo.map(t=>h('li',{},t))):null,i.waiting_for.length?h('p',{},'Asking the client for: '+i.waiting_for.map(q=>words[q]||q).join(', ')):null,
+      i.status=='needs_firm'?fix(i):null,h('p',{},h('a',{href:'/api/invoices/'+i.id+'/file',target:'_blank',rel:'noopener'},'Open the original file')),
+      i.fields.length?h('div',{class:'scroll'},h('table',{},h('tr',{},['No','Field','Value','Came from','Note'].map(x=>h('th',{},x))),i.fields.map(f=>h('tr',{class:f.state},h('td',{},String(f.no)),h('td',{},f.name),h('td',{},f.value||(f.state=='not_needed'?'Not needed':'Missing')),h('td',{},f.source),h('td',{},f.note))))):null));
+  return d}
+function draw(){
+  $('title').textContent=data.firm+' · e-invoice desk';
+  $('tabs').replaceChildren(...tabs.map(([k,label,test])=>h('button',{'aria-pressed':String(tab==k),onclick:()=>{tab=k;draw()}},label,h('b',{},String(data.invoices.filter(test).length)))));
+  $('notices').replaceChildren(...data.clients.filter(c=>c.paused).map(c=>h('div',{class:'notice'},c.name+' asked to talk to a person (+'+c.phone+'). The agent is quiet until you finish. ',h('button',{onclick:async()=>{await post('/api/clients/'+c.id+'/resume',{});last='';load()}},'I am done, turn it back on'))),...data.strangers.map(s=>h('div',{class:'notice'},'Unknown number +'+s.phone+' sent '+s.n+' message'+(s.n>1?'s':'')+'. Add them as a client if you know them.')),data.stuck?h('div',{class:'notice'},data.stuck+' messages failed. Check the server log.'):'');
+  const shown=data.invoices.filter(tabs.find(t=>t[0]==tab)[2]);
+  $('list').replaceChildren(...(shown.length?shown.map(row):[h('p',{class:'empty'},data.clients.length?'Nothing here yet.':'Add your first client to start.')]))}
+async function load(){const r=await fetch('/api/overview');if(!r.ok)return;const t=await r.text();if(t==last)return;
+  if(last&&document.activeElement&&document.activeElement.closest('form.fix'))return; // don't wipe what they are typing
+  last=t;data=JSON.parse(t);draw()}
+$('add').onclick=()=>$('dlg').showModal();$('cancel').onclick=()=>$('dlg').close();
+$('form').onsubmit=async e=>{e.preventDefault();try{await post('/api/clients',new FormData(e.target));e.target.reset();$('formerr').textContent='';$('dlg').close();last='';load()}catch(x){$('formerr').textContent=x.message}};
+load();setInterval(load,4000);
+</script>
+</html>
