@@ -4,9 +4,20 @@ A WhatsApp agent for accounting firms in the UAE. Their clients send a photo or 
 
 It does not send e-invoices. Only an accredited service provider can do that. This gets the data ready for them.
 
-
 https://github.com/user-attachments/assets/6d9b0365-d47f-4380-b17a-11e04851fb57
 
+This is the real app running in demo mode, with made up invoices. Waiting and typing times are cut short. If the player does not load, the same video is in [proof/demo.mp4](proof/demo.mp4).
+
+## Proof
+
+| | |
+| --- | --- |
+| **It asks for the missing TRN** ![Agent asking the client for a missing TRN](proof/1-asks-for-missing-trn.png) | **Two answers later the invoice is ready** ![Invoice marked as ready with 51 of 51 fields](proof/2-invoice-ready.png) |
+| **It reads a photo and remembers the customer** ![Agent only asking for the due date](proof/3-photo-remembers-customer.png) | **It catches wrong VAT** ![Firm page showing the VAT mistake](proof/4-wrong-vat-caught.png) |
+| **Every value shows where it came from** ![Table with the 51 fields](proof/5-all-51-fields.png) | **Exports go to the accountant** ![Export invoice in dollars waiting for the accountant](proof/6-export-in-dollars.png) |
+| **It works in Arabic** ![Conversation in Arabic](proof/7-arabic.png) | **The firm page on a phone** <br><img src="proof/8-firm-page-on-a-phone.png" alt="Firm page on a phone" width="220"> |
+
+Also in the folder: [the Excel file from this run](proof/example-export.xlsx) and [the test results](proof/test-results.txt), 83 passed.
 
 ## Why now
 
