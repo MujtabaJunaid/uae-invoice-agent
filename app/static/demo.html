@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Demo</title>
+<style>
+*{box-sizing:border-box}body{margin:0;height:100vh;display:grid;grid-template-columns:380px 1fr;font:15px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif;color:#14232e}
+#phone{display:flex;flex-direction:column;border-right:1px solid #c9d1d5;background:#e9eeec;min-height:0}
+#top{background:#0d5c63;color:#fff;padding:12px 16px}#top small{display:block;opacity:.85}select{font:inherit;width:100%;margin-top:8px;padding:5px}
+#chat{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:8px}
+.m{max-width:84%;padding:8px 12px;border-radius:10px;background:#fff;white-space:pre-wrap;overflow-wrap:anywhere;align-self:flex-start}.client{align-self:flex-end;background:#cdeadd}
+form{display:flex;gap:8px;padding:10px;background:#fff;border-top:1px solid #c9d1d5}input[type=text]{flex:1;min-width:0;font:inherit;padding:9px 11px;border:1px solid #b9c3c8;border-radius:20px}
+button,.file{font:inherit;border:0;border-radius:20px;background:#0d5c63;color:#fff;padding:9px 15px;cursor:pointer}.file{background:#e3e9e8;color:#14232e}.file input{position:absolute;opacity:0;width:1px;height:1px}
+.file:focus-within,:focus-visible{outline:3px solid #5bb3ba;outline-offset:2px}iframe{border:0;width:100%;height:100%}.wait{opacity:.6}
+@media(max-width:820px){body{grid-template-columns:1fr;grid-template-rows:68vh 1fr;height:auto}iframe{height:90vh}}
+</style>
+<section id="phone" aria-label="Client chat"><div id="top"><strong>What the client sees</strong><small>Same agent as WhatsApp, only in the browser</small><select id="who" aria-label="Client"></select></div>
+<div id="chat" aria-live="polite"></div>
+<form id="f"><label class="file">File<input type="file" id="file" accept=".pdf,image/*"></label><input type="text" id="text" placeholder="Type a message" autocomplete="off" aria-label="Message"><button>Send</button></form></section>
+<iframe src="/" title="What the firm sees"></iframe>
+<script>
+const $=id=>document.getElementById(id);let shown='';
+const bubble=(who,text)=>{const d=document.createElement('div');d.className='m '+who;d.dir='auto';
+  // WhatsApp style *bold*
+  text.split(/\*([^*\n]+)\*/).forEach((p,i)=>{const n=i%2?document.createElement('b'):document.createTextNode('');n.textContent=p;d.append(n)});return d};
+async function load(){if(!$('who').value)return;const t=await(await fetch('/api/chat/'+$('who').value)).text();if(t==shown)return;shown=t;
+  $('chat').replaceChildren(...JSON.parse(t).map(m=>bubble(m.who,m.text)));$('chat').scrollTop=1e9}
+async function send(body){const w=bubble('agent','...');w.classList.add('wait');$('chat').append(w);$('chat').scrollTop=1e9;
+  const r=await fetch('/api/chat/'+$('who').value,{method:'POST',body}).catch(()=>null);shown='';await load();if(!r||!r.ok)$('chat').append(bubble('agent','Could not send that. Is the server running?'))}
+$('f').onsubmit=e=>{e.preventDefault();const v=$('text').value.trim();if(!v)return;$('text').value='';const b=new FormData();b.append('text',v);$('chat').append(bubble('client',v));send(b)};
+$('file').onchange=e=>{const x=e.target.files[0];if(!x)return;const b=new FormData();b.append('file',x);$('chat').append(bubble('client','Sent '+x.name));send(b);e.target.value=''};
+$('who').onchange=()=>{shown='';load()};
+(async()=>{const o=await(await fetch('/api/overview')).json();for(const c of o.clients)$('who').append(new Option(c.name,c.id));
+  if(!o.clients.length)$('chat').append(bubble('agent','Add a client on the right first, then reload this page.'));load();setInterval(load,3000)})();
+</script>
+</html>
