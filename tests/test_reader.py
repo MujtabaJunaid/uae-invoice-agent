@@ -6,7 +6,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 from conftest import SAMPLES
 
-from app.reader import LocalReader, ModelReader, clean
+from app.models import Line
+from app.reader import LocalReader, ModelReader, clean, fix_line
 
 READ = {
     "01-complete.pdf": ("BW-1041", "7392.00", 3, "100345678900003"),
@@ -17,6 +18,7 @@ READ = {
     "06-export-usd.pdf": ("BW-1046", "1200.00", 1, None),
     "07-credit-note.pdf": ("CN-0012", "945.00", 1, "100345678900003"),
     "08-supplier-bill-no-trn.pdf": ("7781", "714.00", 1, None),
+    "10-messy-scan.pdf": ("BW-1042", "6174.00", 2, None),
     "09-other-layout.pdf": ("FOS/27/0093", "1543.50", 2, "100234567800003"),
 }
 
@@ -32,6 +34,29 @@ def test_samples(name):
 def test_photo_is_always_marked_for_checking():
     _, warnings = LocalReader().read((SAMPLES / "04-phone-photo.jpg").read_bytes(), ".jpg")
     assert "compare the numbers" in warnings[0]
+
+
+def test_messy_scan_reads_like_the_clean_one():
+    """Creases, a hand shadow and a crooked page should not change a single value."""
+    reader = LocalReader()
+    messy, warnings = reader.read((SAMPLES / "10-messy-scan.pdf").read_bytes(), ".pdf")
+    clean_one, _ = reader.read((SAMPLES / "02-missing-trn-and-due-date.pdf").read_bytes(), ".pdf")
+    assert messy == clean_one
+    assert "compare the numbers" in warnings[0]
+
+
+def test_creased_photo_keeps_the_wrong_vat_as_it_is():
+    """The reader must not quietly correct the invoice. Spotting the mistake is the job of the rules."""
+    photo, _ = LocalReader().read((SAMPLES / "11-creased-photo-wrong-vat.jpg").read_bytes(), ".jpg")
+    clean_one, _ = LocalReader().read((SAMPLES / "05-wrong-vat.pdf").read_bytes(), ".pdf")
+    assert photo == clean_one
+
+
+def test_mixed_up_columns_are_put_right():
+    line = Line(quantity=Decimal(20), unit_price=Decimal(270), net=Decimal(5400))
+    line.quantity = None
+    fix_line(line, [Decimal(n) for n in (2, 2700, 270, 5400)])
+    assert (line.quantity, line.unit_price, line.net) == (2, 2700, 5400)
 
 
 GOOD = {
