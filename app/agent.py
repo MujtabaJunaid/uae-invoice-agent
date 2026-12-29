@@ -215,7 +215,8 @@ class Agent:
     def _fill_from_memory(self, client_id: int, inv: Invoice, sources: dict, warnings: list[str]) -> None:
         """Our client's own details and any customer we have seen before."""
         profile = self.store.profile(client_id)
-        if not inv.seller.name or _alike(inv.seller.name, profile.name):
+        same_trn = profile.trn and inv.seller.trn == profile.trn and any("photo" in w for w in warnings)
+        if not inv.seller.name or same_trn or _alike(inv.seller.name, profile.name):
             inv.seller.name = profile.name
         for key in SELLER_KEYS:
             if getattr(profile, key) and not getattr(inv.seller, key):

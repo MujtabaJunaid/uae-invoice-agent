@@ -2,8 +2,9 @@
 Read an invoice file into an Invoice.
 
 ModelReader sends the pages to a vision model. That is the one to use for real clients.
-LocalReader uses the PDF text or Tesseract plus some layout rules. It is free and private, and fine for
-clean invoices with clear labels, but do not expect it to handle crumpled receipts or handwriting.
+LocalReader uses the PDF text or a small OCR model plus some layout rules. It is free and private, and fine for
+printed invoices with clear labels, also when the photo is crooked, creased or in shadow. It does not read
+handwriting.
 """
 
 import base64
@@ -11,10 +12,15 @@ import io
 import json
 import logging
 import re
+from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from difflib import SequenceMatcher
+from functools import cache
 
+import cv2
 import httpx
+import numpy as np
 import pdfplumber
 from PIL import Image, ImageOps
 from pydantic import ValidationError
@@ -66,40 +72,76 @@ def pdf_words(content: bytes) -> list[list[Word]]:
             for page in pdf_pages(content)]
 
 
-def light_bands(grey: Image.Image) -> Image.Image:
-    """Table headers are often white on a dark bar, and Tesseract skips those. Flip the dark bars."""
-    tiny = grey.resize((grey.width // 8, grey.height // 8), Image.BOX)
-    start = None
-    for y in range(tiny.height + 1):
-        row = sorted(tiny.crop((0, y, tiny.width, y + 1)).tobytes()) if y < tiny.height else [255]
-        dark = row[len(row) // 2] < 120
-        if dark and start is None:
-            start = y
-        elif not dark and start is not None:
-            box = (0, start * 8, grey.width, min(grey.height, y * 8))
-            # Keep the edge pixels light, otherwise the margins turn into a black frame.
-            band = ImageOps.invert(grey.crop(box)).point(lambda v: 255 if v > 150 else v)
-            grey.paste(band, box)
-            start = None
-    return grey
+def even_light(image: Image.Image) -> Image.Image:
+    """Work out how bright the empty paper is everywhere and divide by it, so shadows and creases fade out."""
+    grey = np.asarray(ImageOps.grayscale(image))
+    reach = max(9, grey.shape[1] // 90) | 1
+    paper = cv2.medianBlur(cv2.dilate(grey, np.ones((reach, reach), np.uint8)), min(255, 2 * reach + 1))
+    # A dark table header is not a shadow. Take the paper colour from around it.
+    around = cv2.GaussianBlur(paper, (0, 0), grey.shape[1] / 25)
+    paper = np.where(paper < 0.55 * around, around, paper)
+    return Image.fromarray(cv2.divide(grey, np.maximum(paper, 1).astype(np.uint8), scale=255)).convert("RGB")
 
 
-def ocr_words(image: Image.Image) -> list[Word]:
-    import pytesseract
+def photo_versions(image: Image.Image):
+    """The same page cleaned up in a few ways. What is hard to read in one is often clear in another."""
+    yield image
+    yield even_light(image)
+    yield image.resize((image.width * 3 // 4, image.height * 3 // 4), Image.LANCZOS)
 
-    grey = ImageOps.autocontrast(ImageOps.grayscale(image))
-    if grey.width < 1800:
-        scale = 1800 / grey.width
-        grey = grey.resize((1800, int(grey.height * scale)), Image.LANCZOS)
-    grey = light_bands(grey)
-    try:
-        data = pytesseract.image_to_data(grey, lang="eng", config="--psm 6", output_type=pytesseract.Output.DICT)
-    except pytesseract.TesseractNotFoundError as error:
-        raise RuntimeError("Tesseract is not installed, and no LLM_MODEL is set") from error
-    return [Word(t, x, x + w, y, y + h)
-            for t, c, x, y, w, h in zip(data["text"], data["conf"], data["left"], data["top"], data["width"], data["height"],
-                                        strict=True)
-            if t.strip() and float(c) > 20]
+
+@cache
+def ocr_engine():
+    from rapidocr import RapidOCR
+
+    logging.getLogger("RapidOCR").setLevel(logging.WARNING)
+    return RapidOCR(params={"Global.log_level": "warning"})
+
+
+def levelled(boxes: np.ndarray, width: int, height: int):
+    """
+    A page in a photo leans, and more on one side than on the other. Every piece of text shows how much it leans right
+    there, so fit that over the page and give back a function that moves each box to where it is on a flat page.
+    """
+    across, down = (boxes[:, 1] - boxes[:, 0]).T
+    long = across > height / 60
+    if long.sum() < 6:
+        return lambda box: box[:, 1]
+    x, y = boxes[long].mean(axis=1).T
+    x, y, across, down = x / width, y / height, across[long], down[long]
+    terms = np.stack([np.ones_like(x), x, y, x * x], axis=1)
+    hold = np.diag([0, 0.3, 0.3, 0.6]) * width  # keeps a few short words from bending the page
+    fit = np.linalg.solve((terms * across[:, None]).T @ terms + hold * 0.05, terms.T @ down)
+    a, b, c, d = fit * width
+    return lambda box: box[:, 1] - (a * (u := box[:, 0] / width) + b * u**2 / 2 + c * u * box[:, 1] / height + d * u**3 / 3)
+
+
+def photo_rows(image: Image.Image) -> list[list[Cell]]:
+    """Read the text in a picture. The models are small, come with the package and run on this machine."""
+    if image.width < 1600:
+        image = image.resize((1600, image.height * 1600 // image.width), Image.LANCZOS)
+    found = ocr_engine()(np.asarray(image)[:, :, ::-1])
+    if not found.txts:
+        return []
+    level = levelled(found.boxes, *image.size)
+    words = []
+    for box, text, score in zip(found.boxes, found.txts, found.scores, strict=True):
+        if score > 0.6 and text.strip() and "   " not in text:  # a wide gap inside means letters got lost
+            x, y = box[:, 0], level(box)
+            text = re.sub(r"\bAI(?= [A-Z][a-z])", "Al", text)  # Al Quoz and the like, the two look the same in print
+            words.append(Word(text.strip(), float(x.min()), float(x.max()), float(y.min()), float(y.max())))
+    # Lines on a photo lean and bend, so follow each one from left to right and compare only with its last word.
+    lines: list[list[Word]] = []
+    for word in sorted(words, key=lambda w: w.x0):
+        middle, height = (word.top + word.bottom) / 2, word.bottom - word.top
+        away = lambda line, y=middle: abs((line[-1].top + line[-1].bottom) / 2 - y)
+        near = min((line for line in lines if line[-1].x1 <= word.x0 + height), key=away, default=None)
+        if near and away(near) < 0.55 * min(height, near[-1].bottom - near[-1].top):
+            near.append(word)
+        else:
+            lines.append([word])
+    lines.sort(key=lambda line: (line[0].top + line[0].bottom) / 2)
+    return [[Cell(w.text, w.x0, w.x1) for w in line] for line in lines]
 
 
 def rows_of_cells(words: list[Word]) -> list[list[Cell]]:
@@ -161,7 +203,9 @@ HEADERS = {
 
 
 def to_number(text: str | None) -> Decimal | None:
-    found = NUMBER.findall(western(text or ""))
+    text = re.sub(r"(?<=\d)['’`](?=\d{3})", ",", western(text or ""))
+    text = re.sub(r"(?<=\d),(?=\d{2}(?!\d))", ".", text)  # 680,00 is a point that was read as a comma
+    found = NUMBER.findall(text)
     if not found:
         return None
     raw = found[-1]
@@ -177,15 +221,70 @@ class LocalReader:
         pages = pdf_words(content) if suffix == ".pdf" else []
         warnings = []
         if sum(len(p) for p in pages) < 15:
-            pages = [ocr_words(image) for image in page_images(content, suffix)]
-            warnings.append("Read from a scan or photo, please compare the numbers with the original")
-        rows = [row for page in pages for row in rows_of_cells(page)]
-        inv = parse_rows(rows)
+            inv, warnings = read_photo(page_images(content, suffix))
+        else:
+            inv = parse_rows([row for page in pages for row in rows_of_cells(page)])
         for i, line in enumerate(inv.lines, 1):
             if line.quantity is None and line.unit_price and line.net and line.net % line.unit_price == 0:
                 line.quantity = line.net // line.unit_price
                 warnings.append(f"Line {i}: quantity was not readable, {line.quantity} worked out from the price")
         return inv, warnings
+
+
+def read_photo(images: list[Image.Image]) -> Read:
+    """
+    Read a photo or scan in a few cleaned up versions and keep the one where the numbers add up.
+    The numbers that nothing can prove, like a TRN, have to read the same way more than once.
+    """
+    warnings = ["Read from a scan or photo, please compare the numbers with the original"]
+    versions = zip(*(photo_versions(image) for image in images), strict=True)
+    tries: list[Invoice] = []
+    for pages in versions:
+        tries.append(parse_rows([row for page in pages for row in photo_rows(page)]))
+        if len(tries) > 1 and tries[0].seller.trn and tries[0].seller.address and all(how_good(t)[0] == 3 for t in tries) and len({key_facts(t) for t in tries}) == 1:
+            break  # two clean readings say the same, no need to try harder
+    inv = max(tries, key=how_good).model_copy(deep=True)
+    for label, side, key in (("invoice number", None, "number"), ("invoice date", None, "issue_date"), ("due date", None, "due_date"),
+                             ("seller TRN", "seller", "trn"), ("customer TRN", "buyer", "trn")):
+        seen = Counter(value for t in tries if (value := getattr(getattr(t, side) if side else t, key)))
+        if not seen:
+            continue
+        (value, times), *others = seen.most_common()
+        setattr(getattr(inv, side) if side else inv, key, value)
+        if others and others[0][1] >= times:
+            warnings.append(f"The {label} was hard to read, it is either {value} or {others[0][0]}")
+    if inv.due_date and inv.due_date == inv.issue_date:
+        warnings.append("The due date reads the same as the invoice date, please check it")
+    for side in ("seller", "buyer"):
+        party = getattr(inv, side)
+        party.name = most_alike([getattr(t, side).name for t in tries])
+        if not party.address and (other := next((getattr(t, side) for t in tries if getattr(t, side).address), None)):
+            party.address, party.city, party.emirate, party.country = other.address, other.city, other.emirate, other.country
+    return inv, warnings
+
+
+def key_facts(inv: Invoice) -> tuple:
+    return inv.number, inv.issue_date, inv.due_date, inv.seller.trn, inv.buyer.trn, inv.total, inv.seller.name, inv.buyer.name
+
+
+def most_alike(names: list[str | None]) -> str | None:
+    """The name that looks most like all the others, so one bad reading does not win."""
+    names = [n for n in names if n]
+    return max(names, key=lambda n: sum(SequenceMatcher(None, n.lower(), other.lower()).ratio() for other in names), default=None)
+
+
+def how_good(inv: Invoice) -> tuple[int, int]:
+    """How much of the invoice proves itself, and then how much of it was found at all."""
+    near = lambda a, b: a is not None and b is not None and abs(a - b) <= Decimal("0.05")
+    nets = [line.net for line in inv.lines]
+    proof = [
+        inv.subtotal is not None and inv.tax_total is not None and near(inv.subtotal + inv.tax_total, inv.total),
+        bool(nets) and None not in nets and near(sum(nets), inv.subtotal),
+        bool(nets) and all(line.quantity and line.unit_price and near(line.quantity * line.unit_price, line.net) for line in inv.lines),
+    ]
+    found = [inv.number, inv.issue_date, inv.currency, inv.seller.name, inv.seller.trn, inv.buyer.name, inv.subtotal, inv.tax_total,
+             inv.total, *nets]
+    return sum(proof), sum(value is not None for value in found)
 
 
 def parse_rows(rows: list[list[Cell]]) -> Invoice:
@@ -209,9 +308,13 @@ def parse_rows(rows: list[list[Cell]]) -> Invoice:
     buyer_rows, seller_rows = _party_blocks(rows[:table] if table else rows)
     inv.seller, inv.buyer = _party(seller_rows), _party(buyer_rows)
 
+    foot: list[list[Cell]] = []
     if table is not None:
         inv.lines, after = _lines(rows, table)
         foot = rows[after:]
+    else:  # no table header to go by, but the totals at the bottom can still be read
+        foot = rows[next((i for i, row in enumerate(rows) if re.match(LABELS["subtotal"], row[0].text, re.IGNORECASE)), len(rows)):]
+    if foot:
         for key in ("subtotal", "tax_total", "total", "amount_due"):
             setattr(inv, key, _amount(foot, key))
         inv.exchange_rate = to_number(_value(foot, "exchange_rate"))
@@ -303,7 +406,8 @@ def _party_blocks(rows: list[list[Cell]]) -> tuple[list[str], list[str]]:
             match = BUYER.match(cell.text)
             if not match or (cell.text[: match.end()].strip().lower() in {"to"} and len(cell.text) < 4 and i == 0):
                 continue
-            left, right = cell.x0 - 8, max([c.x0 for c in row if c.x0 > cell.x1] or [float("inf")])
+            page = max(c.x1 for r in rows for c in r)
+            left, right = cell.x0 - 8, max([c.x0 for c in row if c.x0 > cell.x1] or [cell.x0 + 0.4 * page])
             rest = cell.text[match.end():].strip()
             block = [rest] if rest else []
             for below in rows[i + 1 : i + 8]:
@@ -322,13 +426,16 @@ def _party(block: list[str]) -> Party:
     address = []
     for line in block:
         line = re.split(r"\b(?:TRN|T\.R\.N|VAT\s+(?:Reg|No)|Tel|Phone|Mob|Email|Trade\s+Licen|Licen[cs]e|Attn|Attention)\b", line, flags=re.IGNORECASE)[0]
-        line = line.strip(" ,:-|")
+        line = re.sub(r"(?<=[a-z])[.,](?=[A-Z])", " ", line.strip(" ,:-|"))
         if len(line) < 3 or _is_label(line) or "@" in line or "www." in line or re.fullmatch(r"[\d\s+\-.]+", line):
             continue
-        if re.fullmatch(r"(?:tax\s+)?(?:invoice|credit\s+note)|original|copy", line, re.IGNORECASE):
+        if re.fullmatch(r"\W*(?:\w{1,3}\s+)?(?:tax\s+)?(?:invoice|credit\s+note)\W*|original|copy", line, re.IGNORECASE):
             continue
         if party.name is None:
-            party.name = line
+            if re.search(r"\d.*,.*,", line):  # the name was not readable, this is already the address
+                address.append(line)
+            elif looks_like_name(line):
+                party.name = line
         elif re.search(r"[A-Za-z]{3}", line):
             address.append(line)
     if address:
@@ -339,6 +446,13 @@ def _party(block: list[str]) -> Party:
         else:
             party.country = _country(party.address)
     return party
+
+
+def looks_like_name(line: str) -> bool:
+    """Not a smudge, and not the title next to some Arabic that came out as odd letters."""
+    if re.match(r"\W*(?:\w{1,3}\s+)*(?:invoice|credit\s+note)\b", line, re.IGNORECASE):
+        return False
+    return bool(re.search(r"[A-Z][A-Za-z&]{2}|[^\W\d_a-zA-Z]{3}", line))
 
 
 def _country(address: str) -> str | None:
@@ -362,6 +476,8 @@ def _lines(rows: list[list[Cell]], start: int) -> tuple[list[Line], int]:
             middle = (cell.x0 + cell.x1) / 2
             key = min(columns, key=lambda k: min(abs(columns[k].x0 - cell.x0), abs(columns[k].x1 - cell.x1),
                                                  abs((columns[k].x0 + columns[k].x1) / 2 - middle)))
+            if re.search(r"\d\s*%", cell.text) and "tax_rate" not in values:
+                key = "tax_rate"
             if key not in ("name", "unit") and not NUMBER.search(cell.text):
                 if len(cell.text) <= 2:
                     continue  # a smudge where a number should be
@@ -378,12 +494,23 @@ def _lines(rows: list[list[Cell]], start: int) -> tuple[list[Line], int]:
             unit = match[0]
         line = Line(name=name or None, quantity=quantity, unit=unit, unit_price=numbers.get("unit_price"),
                     net=numbers.get("net"), tax_rate=numbers.get("tax_rate"), tax_amount=numbers.get("tax_amount"))
+        fix_line(line, [n for c in row if "%" not in c.text and re.fullmatch(r"\W*[\d.,'’]+\W*", c.text) and (n := to_number(c.text))])
         if line.net is None and (gross := numbers.get("gross")) is not None:
             line.net = gross - line.tax_amount if line.tax_amount is not None else gross
         lines.append(line)
     else:
         end = len(rows)
     return lines, end
+
+
+def fix_line(line: Line, numbers: list[Decimal]) -> None:
+    """If quantity x price is not the net amount, a column was mixed up. Look for the three numbers in the row that do fit."""
+    if line.quantity and line.unit_price and line.net and abs(line.quantity * line.unit_price - line.net) <= Decimal("0.05"):
+        return
+    fits = {(q, p, n) for i, q in enumerate(numbers) for j, p in enumerate(numbers[i + 1 :], i + 1) for n in numbers[j + 1 :]
+            if abs(q * p - n) <= Decimal("0.05")}
+    if len(fits) == 1:
+        line.quantity, line.unit_price, line.net = fits.pop()
 
 
 # Reading with a vision model

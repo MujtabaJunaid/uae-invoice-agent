@@ -1,0 +1,15 @@
+$ python samples/messy.py
+01-complete, photo 101: seller address: None
+01-complete, photo 102: seller address: None
+02-missing-trn-and-due-date, photo 101: seller address: None
+02-missing-trn-and-due-date, photo 102: seller address: None
+02-missing-trn-and-due-date, photo 105: seller name: Blue Wave Marine ServicesLLC
+03-name-only-customer, photo 105: seller name: Blue Wave Marine ServicesLLC
+05-wrong-vat, photo 105: seller name: Blue Wave Marine ServicesLLC
+06-export-usd, photo 105: seller name: Blue Wave Marine ServicesLLC
+09-other-layout, photo 105: seller name: Falcon Office SuppliesFZE
+
+48 messy photos
+All amounts and lines right: 48 of 48
+Everything right, also names, dates, TRNs and addresses: 39 of 48
+About 13 seconds per photo
