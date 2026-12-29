@@ -8,6 +8,14 @@ https://github.com/user-attachments/assets/6d9b0365-d47f-4380-b17a-11e04851fb57
 
 This is the real app running in demo mode, with made up invoices. Waiting and typing times are cut short. If the player does not load, the same video is in [proof/demo.mp4](proof/demo.mp4).
 
+## Messy photos and scans
+
+https://github.com/user-attachments/assets/8f6a248a-d711-45ca-ab4c-babf4b8bf175
+
+A creased scan with a shadow over it, then a creased photo with wrong VAT. Same app, made up invoices, only the waiting for the reader is cut short. The video is also in [proof/messy-demo.mp4](proof/messy-demo.mp4).
+
+I tested it on 48 generated photos that are crooked, creased, wavy and in shadow. All amounts and lines were right on all 48. On 39 of them everything else was right too. On the other 9 the seller address came out blank or a space was missing in the company name. The full result is in [proof/messy-photos.txt](proof/messy-photos.txt), and `python samples/messy.py` runs it again. The photos are made by a script, so real crumpled paper can still behave differently. That is why every photo is marked for the firm to compare with the original.
+
 ## Proof
 
 | | |
@@ -15,9 +23,10 @@ This is the real app running in demo mode, with made up invoices. Waiting and ty
 | **It asks for the missing TRN** ![Agent asking the client for a missing TRN](proof/1-asks-for-missing-trn.png) | **Two answers later the invoice is ready** ![Invoice marked as ready with 51 of 51 fields](proof/2-invoice-ready.png) |
 | **It reads a photo and remembers the customer** ![Agent only asking for the due date](proof/3-photo-remembers-customer.png) | **It catches wrong VAT** ![Firm page showing the VAT mistake](proof/4-wrong-vat-caught.png) |
 | **Every value shows where it came from** ![Table with the 51 fields](proof/5-all-51-fields.png) | **Exports go to the accountant** ![Export invoice in dollars waiting for the accountant](proof/6-export-in-dollars.png) |
+| **It reads a creased photo and still catches the wrong VAT** ![Firm page for the creased photo](proof/9-messy-photo-wrong-vat.png) | |
 | **It works in Arabic** ![Conversation in Arabic](proof/7-arabic.png) | **The firm page on a phone** <br><img src="proof/8-firm-page-on-a-phone.png" alt="Firm page on a phone" width="220"> |
 
-Also in the folder: [the Excel file from this run](proof/example-export.xlsx) and [the test results](proof/test-results.txt), 83 passed.
+Also in the folder: [the Excel file from this run](proof/example-export.xlsx) and [the test results](proof/test-results.txt), 87 passed.
 
 ## Why now
 
@@ -28,7 +37,7 @@ Also in the folder: [the Excel file from this run](proof/example-export.xlsx) an
 
 ## Try it in 2 minutes
 
-You need Python 3.11 or newer, and [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) if you want to test photos. No WhatsApp account and no API key.
+You need Python 3.11 or newer. No WhatsApp account and no API key.
 
 ```
 pip install -e .
@@ -46,6 +55,7 @@ A good order for a demo:
 3. `04-phone-photo.jpg` is the same customer, so it already knows the TRN.
 4. `05-wrong-vat.pdf` has wrong VAT, so it goes to the accountant.
 5. `08-supplier-bill-no-trn.pdf` is a supplier charging VAT with no TRN.
+6. `10-messy-scan.pdf` and `11-creased-photo-wrong-vat.jpg` are the messy ones. They are copies of 02 and 05, so start with a clean `data` folder.
 
 ## How it behaves
 
@@ -61,7 +71,7 @@ Meta charges for every reply since 1 October 2026, so it sends one message per t
 
 ## Using a real model to read invoices
 
-The built in reader is free and nothing leaves the server, but it only suits clean layouts. For real clients set a vision model in `.env`. Any OpenAI style API works:
+The built in reader is free and nothing leaves the server. It reads printed invoices, also from creased, crooked or shadowed photos and scans, but it does not read handwriting and odd layouts can confuse it. For real clients set a vision model in `.env`. Any OpenAI style API works:
 
 ```
 LLM_BASE_URL=https://api.openai.com/v1
